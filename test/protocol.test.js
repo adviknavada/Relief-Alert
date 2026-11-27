@@ -1,18 +1,18 @@
 const assert = require("node:assert/strict");
 const test = require("node:test");
 const {
+  DEFAULT_HOP_LIMIT,
   SimulatedPhone,
   createAlert,
   createCancel,
 } = require("../dist/protocol.js");
 
-function alertFrom(senderId, totalResponders) {
+function alertFrom(senderId) {
   return createAlert({
     senderId,
     lat: 1.2,
     lon: 3.4,
     emergencyType: "test",
-    totalResponders,
   });
 }
 
@@ -32,7 +32,7 @@ test("broadcast relays through the L-M-R chain", () => {
   left.connect(middle);
   middle.connect(right);
 
-  const alert = alertFrom("L", 2);
+  const alert = alertFrom("L");
   left.broadcast(alert);
 
   assert.equal(left.alertLog.length, 1);
@@ -54,7 +54,7 @@ test("A reaches E when the lower-hop copy arrives first", () => {
   d.connect(e);
   a.connect(c); // B is in A's neighbor list before C.
 
-  const alert = alertFrom("A", 3);
+  const alert = { ...alertFrom("A"), hopLimit: 3 };
   a.broadcast(alert);
 
   assert.equal(e.alertLog.length, 1);
@@ -66,7 +66,7 @@ test("two phones exchange only a small finite number of transmissions", () => {
   const right = new CountingPhone("R");
   left.connect(right);
 
-  left.broadcast(alertFrom("L", 3));
+  left.broadcast(alertFrom("L"));
 
   const totalTransmissions = left.transmissionCount + right.transmissionCount;
   assert.equal(totalTransmissions, 2);
@@ -80,7 +80,7 @@ test("a lower-hop copy arriving later is dropped without relaying", () => {
   const neighbor = new CountingPhone("C");
   receiver.connect(neighbor);
 
-  const higherHopCopy = alertFrom("A", 3);
+  const higherHopCopy = { ...alertFrom("A"), hopLimit: 3 };
   receiver.receive(higherHopCopy);
   const transmissionsAfterHigherCopy = receiver.transmissionCount;
 
@@ -102,12 +102,28 @@ test("relaying an improved copy does not duplicate alert-log entries", () => {
   c.connect(d);
   a.connect(c);
 
-  const alert = alertFrom("A", 3);
+  const alert = alertFrom("A");
   a.broadcast(alert);
 
   for (const phone of [a, b, c, d]) {
     assert.equal(phone.alertLog.filter((entry) => entry.id === alert.id).length, 1);
   }
+});
+
+test("the default hop limit reaches phone 25 but not phone 26", () => {
+  const sender = new SimulatedPhone("A");
+  const chain = Array.from({ length: 29 }, (_, index) => new SimulatedPhone(`phone${index + 1}`));
+  sender.connect(chain[0]);
+  for (let index = 0; index < chain.length - 1; index++) {
+    chain[index].connect(chain[index + 1]);
+  }
+
+  const alert = alertFrom("A");
+  assert.equal(alert.hopLimit, DEFAULT_HOP_LIMIT);
+  sender.broadcast(alert);
+
+  assert.equal(chain[24].alertLog.length, 1);
+  assert.equal(chain[25].alertLog.length, 0);
 });
 
 test("a cancel received before its alert blocks a late alert rebroadcast", () => {
@@ -116,10 +132,13 @@ test("a cancel received before its alert blocks a late alert rebroadcast", () =>
   const right = new SimulatedPhone("R");
   left.connect(middle);
 
-  const alert = alertFrom("L", 2);
+  const alert = alertFrom("L");
+  alert.hopLimit = 2;
   left.broadcast(alert);
   middle.connect(right);
-  left.broadcast(createCancel({ alert, senderId: "L" }));
+  const cancel = createCancel({ alert, senderId: "L" });
+  assert.equal(cancel.hopLimit, DEFAULT_HOP_LIMIT);
+  left.broadcast(cancel);
 
   assert.equal(right.alertLog.length, 0);
   right.receive(alert);
@@ -131,10 +150,10 @@ test("a second alert from the same sender ten minutes later is accepted", () => 
   const receiver = new SimulatedPhone("M");
   sender.connect(receiver);
 
-  const first = alertFrom("L", 1);
+  const first = alertFrom("L");
   sender.broadcast(first);
 
-  const second = alertFrom("L", 1);
+  const second = alertFrom("L");
   second.createdAt = new Date(first.createdAt.getTime() + 10 * 60 * 1000);
   second.expiresAt = new Date(second.createdAt.getTime() + 3 * 60 * 60 * 1000);
   sender.broadcast(second);
@@ -145,7 +164,7 @@ test("a second alert from the same sender ten minutes later is accepted", () => 
 
 test("expired seen and clear entries are purged", () => {
   const phone = new SimulatedPhone("L");
-  const alert = alertFrom("L", 1);
+  const alert = alertFrom("L");
   phone.broadcast(alert);
   const cancel = createCancel({ alert, senderId: "L" });
   phone.broadcast(cancel);

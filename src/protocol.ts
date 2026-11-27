@@ -8,6 +8,8 @@
 export type MessageId = string;
 
 const ALERT_TTL_MS = 3 * 60 * 60 * 1000;
+// fixed for the whole app; roughly 300 m on a dense site, more in open ground
+export const DEFAULT_HOP_LIMIT = 25;
 
 export function generateMessageId(): MessageId {
   const bytes = globalThis.crypto.getRandomValues(new Uint8Array(8));
@@ -19,7 +21,6 @@ export interface CreateAlertInput {
   lat: number;
   lon: number;
   emergencyType: string;
-  totalResponders: number;
 }
 
 export interface CreateCancelInput {
@@ -57,10 +58,6 @@ export type CancelMessage = MessageFields & { type: "cancel" };
 export type ProtocolMessage = AlertMessage | CancelMessage;
 
 export function createAlert(input: CreateAlertInput): AlertMessage {
-  if (!Number.isInteger(input.totalResponders) || input.totalResponders < 0) {
-    throw new RangeError("totalResponders must be a non-negative integer");
-  }
-
   const createdAt = new Date();
   return {
     id: generateMessageId(),
@@ -71,7 +68,7 @@ export function createAlert(input: CreateAlertInput): AlertMessage {
     emergencyType: input.emergencyType,
     createdAt,
     expiresAt: new Date(createdAt.getTime() + ALERT_TTL_MS),
-    hopLimit: input.totalResponders,
+    hopLimit: DEFAULT_HOP_LIMIT,
   };
 }
 
@@ -90,7 +87,7 @@ export function createCancel(input: CreateCancelInput): CancelMessage {
     emergencyType: input.alert.emergencyType,
     createdAt,
     expiresAt: new Date(createdAt.getTime() + ALERT_TTL_MS),
-    hopLimit: input.alert.hopLimit,
+    hopLimit: DEFAULT_HOP_LIMIT,
   };
 }
 

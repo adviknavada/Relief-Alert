@@ -6,19 +6,18 @@
 // Expiry uses each phone's local clock; clock correction remains a TODO.
 // TODO: Decide whether helper-response acknowledgements are part of this protocol.
 Object.defineProperty(exports, "__esModule", { value: true });
-exports.SimulatedPhone = void 0;
+exports.SimulatedPhone = exports.DEFAULT_HOP_LIMIT = void 0;
 exports.generateMessageId = generateMessageId;
 exports.createAlert = createAlert;
 exports.createCancel = createCancel;
 const ALERT_TTL_MS = 3 * 60 * 60 * 1000;
+// fixed for the whole app; roughly 300 m on a dense site, more in open ground
+exports.DEFAULT_HOP_LIMIT = 25;
 function generateMessageId() {
     const bytes = globalThis.crypto.getRandomValues(new Uint8Array(8));
     return Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("");
 }
 function createAlert(input) {
-    if (!Number.isInteger(input.totalResponders) || input.totalResponders < 0) {
-        throw new RangeError("totalResponders must be a non-negative integer");
-    }
     const createdAt = new Date();
     return {
         id: generateMessageId(),
@@ -29,7 +28,7 @@ function createAlert(input) {
         emergencyType: input.emergencyType,
         createdAt,
         expiresAt: new Date(createdAt.getTime() + ALERT_TTL_MS),
-        hopLimit: input.totalResponders,
+        hopLimit: exports.DEFAULT_HOP_LIMIT,
     };
 }
 function createCancel(input) {
@@ -46,7 +45,7 @@ function createCancel(input) {
         emergencyType: input.alert.emergencyType,
         createdAt,
         expiresAt: new Date(createdAt.getTime() + ALERT_TTL_MS),
-        hopLimit: input.alert.hopLimit,
+        hopLimit: exports.DEFAULT_HOP_LIMIT,
     };
 }
 class SimulatedPhone {
