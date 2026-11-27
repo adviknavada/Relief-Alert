@@ -68,7 +68,9 @@ class SimulatedPhone {
         }
         const now = new Date();
         this.purgeExpired(now);
-        if (!this.rememberMessage(message, now)) {
+        if (message.expiresAt.getTime() <= now.getTime() ||
+            (message.type === "alert" && this.clearedAlerts.has(message.id)) ||
+            !this.rememberMessage(message, now, false)) {
             return;
         }
         this.transmit(message);
@@ -76,7 +78,13 @@ class SimulatedPhone {
     receive(message) {
         const now = new Date();
         this.purgeExpired(now);
-        if (message.hopLimit <= 0 || !this.rememberMessage(message, now)) {
+        if (message.expiresAt.getTime() <= now.getTime()) {
+            return;
+        }
+        if (message.type === "alert" && this.clearedAlerts.has(message.id)) {
+            return;
+        }
+        if (message.hopLimit <= 0 || !this.rememberMessage(message, now, true)) {
             return;
         }
         if (message.hopLimit <= 1) {
@@ -86,8 +94,8 @@ class SimulatedPhone {
     }
     purgeExpired(now = new Date()) {
         const nowMs = now.getTime();
-        for (const [key, expiresAt] of this.seenMessages) {
-            if (expiresAt <= nowMs) {
+        for (const [key, seenMessage] of this.seenMessages) {
+            if (seenMessage.expiresAt <= nowMs) {
                 this.seenMessages.delete(key);
             }
         }
@@ -97,18 +105,20 @@ class SimulatedPhone {
             }
         }
     }
-    rememberMessage(message, now) {
-        if (message.expiresAt.getTime() <= now.getTime()) {
-            return false;
-        }
-        if (message.type === "alert" && this.clearedAlerts.has(message.id)) {
-            return false;
-        }
+    rememberMessage(message, now, allowHigherHopLimit) {
         const seenKey = `${message.id}:${message.type}`;
-        if (this.seenMessages.has(seenKey)) {
-            return false;
+        const seenMessage = this.seenMessages.get(seenKey);
+        if (seenMessage) {
+            if (!allowHigherHopLimit || message.hopLimit <= seenMessage.maxHopLimit) {
+                return false;
+            }
+            seenMessage.maxHopLimit = message.hopLimit;
+            return true;
         }
-        this.seenMessages.set(seenKey, message.expiresAt.getTime());
+        this.seenMessages.set(seenKey, {
+            maxHopLimit: message.hopLimit,
+            expiresAt: message.expiresAt.getTime(),
+        });
         if (message.type === "alert") {
             this.alertLog.push({
                 id: message.id,

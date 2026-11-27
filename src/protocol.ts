@@ -47,6 +47,11 @@ interface MessageFields {
   hopLimit: number;
 }
 
+interface SeenMessage {
+  maxHopLimit: number;
+  expiresAt: number;
+}
+
 export type AlertMessage = MessageFields & { type: "alert" };
 export type CancelMessage = MessageFields & { type: "cancel" };
 export type ProtocolMessage = AlertMessage | CancelMessage;
@@ -92,7 +97,7 @@ export function createCancel(input: CreateCancelInput): CancelMessage {
 export class SimulatedPhone {
   readonly alertLog: AlertLogEntry[] = [];
   private readonly neighbors = new Set<SimulatedPhone>();
-  private readonly seenMessages = new Map<string, number>();
+  private readonly seenMessages = new Map<string, SeenMessage>();
   private readonly clearedAlerts = new Map<MessageId, number>();
 
   constructor(readonly id: string) {}
@@ -109,7 +114,11 @@ export class SimulatedPhone {
 
     const now = new Date();
     this.purgeExpired(now);
-    if (!this.rememberMessage(message, now)) {
+    if (
+      message.expiresAt.getTime() <= now.getTime() ||
+      (message.type === "alert" && this.clearedAlerts.has(message.id)) ||
+      !this.rememberMessage(message, now, false)
+    ) {
       return;
     }
 
@@ -119,7 +128,13 @@ export class SimulatedPhone {
   receive(message: ProtocolMessage): void {
     const now = new Date();
     this.purgeExpired(now);
-    if (message.hopLimit <= 0 || !this.rememberMessage(message, now)) {
+    if (message.expiresAt.getTime() <= now.getTime()) {
+      return;
+    }
+    if (message.type === "alert" && this.clearedAlerts.has(message.id)) {
+      return;
+    }
+    if (message.hopLimit <= 0 || !this.rememberMessage(message, now, true)) {
       return;
     }
 
@@ -132,8 +147,8 @@ export class SimulatedPhone {
 
   purgeExpired(now: Date = new Date()): void {
     const nowMs = now.getTime();
-    for (const [key, expiresAt] of this.seenMessages) {
-      if (expiresAt <= nowMs) {
+    for (const [key, seenMessage] of this.seenMessages) {
+      if (seenMessage.expiresAt <= nowMs) {
         this.seenMessages.delete(key);
       }
     }
@@ -144,19 +159,24 @@ export class SimulatedPhone {
     }
   }
 
-  private rememberMessage(message: ProtocolMessage, now: Date): boolean {
-    if (message.expiresAt.getTime() <= now.getTime()) {
-      return false;
-    }
-    if (message.type === "alert" && this.clearedAlerts.has(message.id)) {
-      return false;
-    }
-
+  private rememberMessage(
+    message: ProtocolMessage,
+    now: Date,
+    allowHigherHopLimit: boolean,
+  ): boolean {
     const seenKey = `${message.id}:${message.type}`;
-    if (this.seenMessages.has(seenKey)) {
-      return false;
+    const seenMessage = this.seenMessages.get(seenKey);
+    if (seenMessage) {
+      if (!allowHigherHopLimit || message.hopLimit <= seenMessage.maxHopLimit) {
+        return false;
+      }
+      seenMessage.maxHopLimit = message.hopLimit;
+      return true;
     }
-    this.seenMessages.set(seenKey, message.expiresAt.getTime());
+    this.seenMessages.set(seenKey, {
+      maxHopLimit: message.hopLimit,
+      expiresAt: message.expiresAt.getTime(),
+    });
 
     if (message.type === "alert") {
       this.alertLog.push({
