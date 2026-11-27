@@ -1,0 +1,137 @@
+"use strict";
+// Protocol message types and an in-memory phone relay simulation.
+//
+// Cancel deduplication uses the alert ID plus message type.
+// Only the original sender may cancel an alert.
+// Expiry uses each phone's local clock; clock correction remains a TODO.
+// TODO: Decide whether helper-response acknowledgements are part of this protocol.
+Object.defineProperty(exports, "__esModule", { value: true });
+exports.SimulatedPhone = void 0;
+exports.generateMessageId = generateMessageId;
+exports.createAlert = createAlert;
+exports.createCancel = createCancel;
+const ALERT_TTL_MS = 3 * 60 * 60 * 1000;
+function generateMessageId() {
+    const bytes = globalThis.crypto.getRandomValues(new Uint8Array(8));
+    return Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("");
+}
+function createAlert(input) {
+    if (!Number.isInteger(input.totalResponders) || input.totalResponders < 0) {
+        throw new RangeError("totalResponders must be a non-negative integer");
+    }
+    const createdAt = new Date();
+    return {
+        id: generateMessageId(),
+        type: "alert",
+        senderId: input.senderId,
+        lat: input.lat,
+        lon: input.lon,
+        emergencyType: input.emergencyType,
+        createdAt,
+        expiresAt: new Date(createdAt.getTime() + ALERT_TTL_MS),
+        hopLimit: input.totalResponders,
+    };
+}
+function createCancel(input) {
+    if (input.senderId !== input.alert.senderId) {
+        throw new Error("Only the original sender may cancel an alert");
+    }
+    const createdAt = new Date();
+    return {
+        id: input.alert.id,
+        type: "cancel",
+        senderId: input.senderId,
+        lat: input.alert.lat,
+        lon: input.alert.lon,
+        emergencyType: input.alert.emergencyType,
+        createdAt,
+        expiresAt: new Date(createdAt.getTime() + ALERT_TTL_MS),
+        hopLimit: input.alert.hopLimit,
+    };
+}
+class SimulatedPhone {
+    id;
+    alertLog = [];
+    neighbors = new Set();
+    seenMessages = new Map();
+    clearedAlerts = new Map();
+    constructor(id) {
+        this.id = id;
+    }
+    connect(other) {
+        this.neighbors.add(other);
+        other.neighbors.add(this);
+    }
+    broadcast(message) {
+        if (message.senderId !== this.id) {
+            throw new Error("A phone can only originate messages from its own senderId");
+        }
+        const now = new Date();
+        this.purgeExpired(now);
+        if (!this.rememberMessage(message, now)) {
+            return;
+        }
+        this.transmit(message);
+    }
+    receive(message) {
+        const now = new Date();
+        this.purgeExpired(now);
+        if (message.hopLimit <= 0 || !this.rememberMessage(message, now)) {
+            return;
+        }
+        if (message.hopLimit <= 1) {
+            return;
+        }
+        this.transmit({ ...message, hopLimit: message.hopLimit - 1 });
+    }
+    purgeExpired(now = new Date()) {
+        const nowMs = now.getTime();
+        for (const [key, expiresAt] of this.seenMessages) {
+            if (expiresAt <= nowMs) {
+                this.seenMessages.delete(key);
+            }
+        }
+        for (const [id, expiresAt] of this.clearedAlerts) {
+            if (expiresAt <= nowMs) {
+                this.clearedAlerts.delete(id);
+            }
+        }
+    }
+    rememberMessage(message, now) {
+        if (message.expiresAt.getTime() <= now.getTime()) {
+            return false;
+        }
+        if (message.type === "alert" && this.clearedAlerts.has(message.id)) {
+            return false;
+        }
+        const seenKey = `${message.id}:${message.type}`;
+        if (this.seenMessages.has(seenKey)) {
+            return false;
+        }
+        this.seenMessages.set(seenKey, message.expiresAt.getTime());
+        if (message.type === "alert") {
+            this.alertLog.push({
+                id: message.id,
+                lat: message.lat,
+                lon: message.lon,
+                createdAt: message.createdAt,
+                emergencyType: message.emergencyType,
+                cancelledAt: null,
+            });
+        }
+        else {
+            this.clearedAlerts.set(message.id, now.getTime() + ALERT_TTL_MS);
+            const logEntry = this.alertLog.find((entry) => entry.id === message.id);
+            if (logEntry) {
+                logEntry.cancelledAt = message.createdAt;
+            }
+        }
+        return true;
+    }
+    transmit(message) {
+        for (const neighbor of this.neighbors) {
+            neighbor.receive(message);
+        }
+    }
+}
+exports.SimulatedPhone = SimulatedPhone;
