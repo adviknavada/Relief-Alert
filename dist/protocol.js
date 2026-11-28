@@ -4,12 +4,13 @@
 // Cancel deduplication uses the alert ID plus message type.
 // Only the original sender may cancel an alert.
 // Expiry uses each phone's local clock; clock correction remains a TODO.
-// TODO: Decide whether helper-response acknowledgements are part of this protocol.
+// TODO: Faster ack delivery, ack authentication, and responder withdrawal.
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.SimulatedPhone = exports.DEFAULT_HOP_LIMIT = void 0;
 exports.generateMessageId = generateMessageId;
 exports.createAlert = createAlert;
 exports.createCancel = createCancel;
+exports.createResponding = createResponding;
 const ALERT_TTL_MS = 3 * 60 * 60 * 1000;
 // fixed for the whole app; roughly 300 m on a dense site, more in open ground
 exports.DEFAULT_HOP_LIMIT = 25;
@@ -48,12 +49,26 @@ function createCancel(input) {
         hopLimit: exports.DEFAULT_HOP_LIMIT,
     };
 }
+function createResponding(input) {
+    return {
+        id: input.alert.id,
+        type: "responding",
+        senderId: input.responderId,
+        lat: input.alert.lat,
+        lon: input.alert.lon,
+        emergencyType: input.alert.emergencyType,
+        createdAt: new Date(),
+        expiresAt: input.alert.expiresAt,
+        hopLimit: exports.DEFAULT_HOP_LIMIT,
+    };
+}
 class SimulatedPhone {
     id;
     alertLog = [];
     neighbors = new Set();
     seenMessages = new Map();
     clearedAlerts = new Map();
+    respondersByAlert = new Map();
     constructor(id) {
         this.id = id;
     }
@@ -68,7 +83,8 @@ class SimulatedPhone {
         const now = new Date();
         this.purgeExpired(now);
         if (message.expiresAt.getTime() <= now.getTime() ||
-            (message.type === "alert" && this.clearedAlerts.has(message.id)) ||
+            ((message.type === "alert" || message.type === "responding") &&
+                this.clearedAlerts.has(message.id)) ||
             !this.rememberMessage(message, now, false)) {
             return;
         }
@@ -80,7 +96,8 @@ class SimulatedPhone {
         if (message.expiresAt.getTime() <= now.getTime()) {
             return;
         }
-        if (message.type === "alert" && this.clearedAlerts.has(message.id)) {
+        if ((message.type === "alert" || message.type === "responding") &&
+            this.clearedAlerts.has(message.id)) {
             return;
         }
         if (message.hopLimit <= 0 || !this.rememberMessage(message, now, true)) {
@@ -103,9 +120,20 @@ class SimulatedPhone {
                 this.clearedAlerts.delete(id);
             }
         }
+        for (const [id, responderEntry] of this.respondersByAlert) {
+            if (responderEntry.expiresAt <= nowMs) {
+                this.respondersByAlert.delete(id);
+            }
+        }
+    }
+    getResponderCount(alertId) {
+        this.purgeExpired();
+        return this.respondersByAlert.get(alertId)?.responderIds.size ?? 0;
     }
     rememberMessage(message, now, allowHigherHopLimit) {
-        const seenKey = `${message.id}:${message.type}`;
+        const seenKey = message.type === "responding"
+            ? `${message.id}:${message.type}:${message.senderId}`
+            : `${message.id}:${message.type}`;
         const seenMessage = this.seenMessages.get(seenKey);
         if (seenMessage) {
             if (!allowHigherHopLimit || message.hopLimit <= seenMessage.maxHopLimit) {
@@ -128,12 +156,23 @@ class SimulatedPhone {
                 cancelledAt: null,
             });
         }
-        else {
+        else if (message.type === "cancel") {
             this.clearedAlerts.set(message.id, now.getTime() + ALERT_TTL_MS);
             const logEntry = this.alertLog.find((entry) => entry.id === message.id);
             if (logEntry) {
                 logEntry.cancelledAt = message.createdAt;
             }
+        }
+        else {
+            let responderEntry = this.respondersByAlert.get(message.id);
+            if (!responderEntry) {
+                responderEntry = {
+                    responderIds: new Set(),
+                    expiresAt: message.expiresAt.getTime(),
+                };
+                this.respondersByAlert.set(message.id, responderEntry);
+            }
+            responderEntry.responderIds.add(message.senderId);
         }
         return true;
     }

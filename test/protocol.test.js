@@ -5,6 +5,7 @@ const {
   SimulatedPhone,
   createAlert,
   createCancel,
+  createResponding,
 } = require("../dist/protocol.js");
 
 function alertFrom(senderId) {
@@ -180,4 +181,107 @@ test("expired seen and clear entries are purged", () => {
   phone.receive(rebroadcast);
 
   assert.equal(phone.alertLog.length, 2);
+});
+
+test("the sender counts five distinct responders", () => {
+  const sender = new SimulatedPhone("S");
+  const responders = Array.from(
+    { length: 5 },
+    (_, index) => new SimulatedPhone(`R${index + 1}`),
+  );
+  const alert = alertFrom("S");
+
+  for (const responder of responders) {
+    sender.connect(responder);
+  }
+  sender.broadcast(alert);
+  for (const responder of responders) {
+    responder.broadcast(createResponding({ alert, responderId: responder.id }));
+  }
+
+  assert.equal(sender.getResponderCount(alert.id), 5);
+});
+
+test("the same responder arriving by two paths counts once", () => {
+  const sender = new SimulatedPhone("S");
+  const responder = new SimulatedPhone("R");
+  const leftPath = new SimulatedPhone("L");
+  const rightPath = new SimulatedPhone("M");
+  const alert = alertFrom("S");
+
+  responder.connect(leftPath);
+  leftPath.connect(sender);
+  responder.connect(rightPath);
+  rightPath.connect(sender);
+  responder.broadcast(createResponding({ alert, responderId: responder.id }));
+
+  assert.equal(sender.getResponderCount(alert.id), 1);
+});
+
+test("responding messages for cancelled alerts are dropped without relaying", () => {
+  const sender = new SimulatedPhone("S");
+  const clearedPhone = new CountingPhone("M");
+  const responder = new SimulatedPhone("R");
+  const downstream = new CountingPhone("D");
+  const alert = alertFrom("S");
+  sender.connect(clearedPhone);
+  sender.broadcast(createCancel({ alert, senderId: "S" }));
+
+  clearedPhone.connect(downstream);
+  responder.connect(clearedPhone);
+  const transmissionsBeforeAck = clearedPhone.transmissionCount;
+  responder.broadcast(createResponding({ alert, responderId: responder.id }));
+
+  assert.equal(clearedPhone.getResponderCount(alert.id), 0);
+  assert.equal(downstream.getResponderCount(alert.id), 0);
+  assert.equal(clearedPhone.transmissionCount, transmissionsBeforeAck);
+});
+
+test("responding is counted and relayed even before the alert arrives", () => {
+  const sender = new SimulatedPhone("S");
+  const responder = new SimulatedPhone("R");
+  const middle = new SimulatedPhone("M");
+  const far = new SimulatedPhone("F");
+  const alert = alertFrom("S");
+
+  responder.connect(middle);
+  middle.connect(far);
+  responder.broadcast(createResponding({ alert, responderId: responder.id }));
+
+  assert.equal(middle.getResponderCount(alert.id), 1);
+  assert.equal(far.getResponderCount(alert.id), 1);
+  assert.equal(middle.alertLog.length, 0);
+  assert.equal(far.alertLog.length, 0);
+
+  sender.connect(middle);
+  sender.broadcast(alert);
+
+  assert.equal(middle.getResponderCount(alert.id), 1);
+  assert.equal(far.getResponderCount(alert.id), 1);
+  assert.equal(middle.alertLog[0].id, alert.id);
+  assert.equal(far.alertLog[0].id, alert.id);
+});
+
+test("responder entries are purged when the alert expires", () => {
+  const phone = new SimulatedPhone("M");
+  const alert = alertFrom("S");
+  phone.receive(createResponding({ alert, responderId: "R" }));
+
+  assert.equal(phone.getResponderCount(alert.id), 1);
+  phone.purgeExpired(new Date(alert.expiresAt.getTime() + 1));
+  assert.equal(phone.getResponderCount(alert.id), 0);
+});
+
+test("an alert and its cancel from one sender both get through", () => {
+  const sender = new SimulatedPhone("S");
+  const receiver = new SimulatedPhone("R");
+  sender.connect(receiver);
+  const alert = alertFrom("S");
+
+  sender.broadcast(alert);
+  const cancel = createCancel({ alert, senderId: "S" });
+  sender.broadcast(cancel);
+
+  assert.equal(receiver.alertLog.length, 1);
+  assert.equal(receiver.alertLog[0].cancelledAt.getTime(), cancel.createdAt.getTime());
 });
